@@ -844,10 +844,9 @@
 
   // ─── Render engine badge ───
   function renderEngineBadge(engine) {
-    const isMyMemory = engine === 'mymemory';
-    const label = isMyMemory ? 'MyMemory' : 'Google';
-    const cls = isMyMemory ? 'sakura-engine-mymemory' : 'sakura-engine-google';
-    return `<span class="sakura-engine-badge ${cls}">via ${label}</span>`;
+    const labels = { ai: 'AI', mymemory: 'MyMemory', google: 'Google' };
+    const key = labels[engine] ? engine : 'google';
+    return `<span class="sakura-engine-badge sakura-engine-${key}">via ${labels[key]}</span>`;
   }
 
   // ─── Render sakura brand icon (Open Design-inspired cherry blossom) ───

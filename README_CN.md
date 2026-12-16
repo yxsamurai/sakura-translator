@@ -19,7 +19,7 @@
 - **自定义快捷键** — 可自定义修饰键（Ctrl / Alt / Shift）用于单词和句子选择，带有自动冲突防护
 - **自动保存设置** — 所有设置更改即时自动保存，无需手动点击保存按钮
 - **弹窗翻译器** — 点击扩展图标打开手动翻译输入框
-- **零配置** — 开箱即用，使用免费 API，无需 API 密钥
+- **AI 优先翻译** — 使用本地配置的 OpenAI 兼容接口（弹窗设置或已 gitignore 的 `ai-config.local.js`）；AI 不可用时自动回退到 Google Translate / MyMemory
 
 ## 📦 安装方法
 
@@ -62,15 +62,20 @@
 ### 设置
 
 点击弹窗中的 ⚙️ 齿轮图标进行配置：
+- **AI 翻译** — 开关 AI 优先翻译，配置模型、Base URL 和 API Key（留空时使用本地 `ai-config.local.js` 中的配置）
 - **源语言 / 目标语言** — 从 30+ 种语言中选择，支持一键交换
 - **选择模式** — 在悬停模式和手动模式之间切换
 - **快捷键** — 自定义单词/句子选择的修饰键（自动防止键冲突）
+
+API Key 可保存在弹窗设置中（仅存于本地 `chrome.storage.local`，不会同步），也可复制 `ai-config.example.js` 为 `ai-config.local.js`（已 gitignore）填写。
 
 ## 🔌 使用的 API
 
 | API | 用途 | 费用 |
 |-----|------|------|
-| [Google Translate](https://translate.googleapis.com/) | 多语言翻译，提供扩展词典数据 | 免费 |
+| AI（本地配置的 OpenAI 兼容接口） | 优先使用的 AI 翻译与词典数据 | 取决于服务商 |
+| [Google Translate](https://translate.googleapis.com/) | AI 不可用时的回退翻译与扩展词典数据 | 免费 |
+| [MyMemory](https://mymemory.translated.net/) | 最终回退翻译 | 免费 |
 
 ## 设计系统
 

@@ -1,7 +1,9 @@
 /**
  * Sakura Translator - Background Service Worker
  * Handles translation API calls to avoid CORS issues in content scripts.
- * Uses Google Translate with extended parameters for dictionary-level data.
+ * Prefers AI translation through a locally configured OpenAI-compatible chat completions endpoint
+ * (ai-config.local.js or popup settings), then falls back to Google Translate with extended
+ * dictionary parameters, then MyMemory.
  * Supports configurable source and target languages.
  * Also intercepts PDF URLs and redirects to the built-in PDF viewer.
  */
@@ -82,6 +84,21 @@ function extractFileName(url) {
   }
 }
 
+// ─── Local AI Config (optional, gitignored) ───
+// ai-config.local.js can define self.SAKURA_AI_CONFIG = { apiKey, baseUrl, model }.
+// Keeps credentials out of git; popup settings / storage can override it at runtime.
+let LOCAL_AI_CONFIG = {};
+try {
+  if (typeof importScripts === 'function') {
+    importScripts('ai-config.local.js');
+    if (typeof self !== 'undefined' && self.SAKURA_AI_CONFIG) {
+      LOCAL_AI_CONFIG = self.SAKURA_AI_CONFIG;
+    }
+  }
+} catch (e) {
+  // Optional local config file is absent — fall back to stored settings.
+}
+
 // ─── API Endpoints ───
 const GOOGLE_TRANSLATE_API = 'https://translate.googleapis.com/translate_a/single';
 const MYMEMORY_API = 'https://api.mymemory.translated.net/get';
@@ -128,15 +145,33 @@ const DEFAULT_SETTINGS = {
   manualKey: 'ctrl',
   sourceLang: 'auto',
   targetLang: 'zh-CN',
-  pdfViewerEnabled: true
+  pdfViewerEnabled: true,
+  aiEnabled: true,
+  aiBaseUrl: '',
+  aiModel: ''
 };
 
+function pickSetting(value, fallback) {
+  return typeof value === 'string' && value.trim() ? value.trim() : fallback;
+}
+
 async function getSettings() {
-  return new Promise((resolve) => {
+  const syncSettings = await new Promise((resolve) => {
     chrome.storage.sync.get(DEFAULT_SETTINGS, (items) => {
       resolve(items);
     });
   });
+  const localSettings = await new Promise((resolve) => {
+    chrome.storage.local.get({ aiApiKey: '' }, (items) => {
+      resolve(items);
+    });
+  });
+  return {
+    ...syncSettings,
+    aiBaseUrl: pickSetting(syncSettings.aiBaseUrl, LOCAL_AI_CONFIG.baseUrl || ''),
+    aiModel: pickSetting(syncSettings.aiModel, LOCAL_AI_CONFIG.model || ''),
+    aiApiKey: pickSetting(localSettings.aiApiKey, LOCAL_AI_CONFIG.apiKey || '')
+  };
 }
 
 // ─── Message Handler ───
@@ -166,9 +201,9 @@ async function handleTranslation({ text, type, lang }) {
   const { sourceLang, targetLang } = settings;
 
   if (type === 'word') {
-    return await translateWord(text, lang, sourceLang, targetLang);
+    return await translateWord(text, lang, sourceLang, targetLang, settings);
   } else {
-    return await translateSentence(text, lang, sourceLang, targetLang);
+    return await translateSentence(text, lang, sourceLang, targetLang, settings);
   }
 }
 
@@ -236,8 +271,210 @@ function resolveTranslationDirection(detectedLang, sourceLang, targetLang) {
   }
 }
 
+// ─── AI Translation (OpenAI-compatible chat completions endpoint) ───
+const AI_SYSTEM_PROMPT = 'You are a professional translation and dictionary engine embedded in a browser extension. You always reply with a single valid JSON object and nothing else: no markdown fences, no commentary, no extra text.';
+
+function buildAiChatUrl(baseUrl) {
+  const base = typeof baseUrl === 'string' ? baseUrl.trim().replace(/\/+$/, '') : '';
+  if (!base) return '';
+  if (/\/chat\/completions$/i.test(base)) return base;
+  if (/\/v1$/i.test(base)) return `${base}/chat/completions`;
+  return `${base}/v1/chat/completions`;
+}
+
+function aiLanguageName(lang) {
+  const normalized = mapToGoogleLang(lang);
+  if (!normalized || normalized === 'auto') return 'auto-detected language';
+  return SUPPORTED_LANGUAGES[normalized] || normalized;
+}
+
+function buildAiMessages(text, type, fromLang, toLang) {
+  const fromName = aiLanguageName(fromLang);
+  const toName = aiLanguageName(toLang);
+
+  if (type === 'word') {
+    const user = [
+      `Translate the following word/text from ${fromName} to ${toName}.`,
+      `Source text: ${JSON.stringify(text)}`,
+      '',
+      'Return one JSON object with exactly this structure:',
+      '{',
+      '  "translation": "the most common concise translation in the target language",',
+      '  "phonetic": "IPA pronunciation of the source text when it is a single English word (e.g. /həˈloʊ/), otherwise empty string",',
+      '  "meanings": [{ "partOfSpeech": "noun", "definitions": [{ "definition": "target-language translation sense" }] }],',
+      '  "definitions": [{ "partOfSpeech": "noun", "definitions": [{ "definition": "definition written in the source language", "example": "example sentence in the source language" }] }],',
+      '  "examples": ["short natural example sentence in the source language"]',
+      '}',
+      'Rules:',
+      '- partOfSpeech must be a lowercase English label such as noun, verb, adjective, adverb, pronoun, preposition, conjunction, interjection, determiner, numeral, particle, phrase, idiom, abbreviation, prefix, suffix.',
+      '- meanings: translations in the TARGET language grouped by part of speech (at most 3 groups, 5 senses each).',
+      '- definitions: explanations in the SOURCE language grouped by part of speech (at most 2 groups, 2 definitions each); omit "example" when unavailable.',
+      '- examples: at most 3 sentences.',
+      '- Omit optional arrays when not applicable; never leave translation empty.'
+    ].join('\n');
+    return [
+      { role: 'system', content: AI_SYSTEM_PROMPT },
+      { role: 'user', content: user }
+    ];
+  }
+
+  const user = [
+    `Translate the following text from ${fromName} to ${toName}.`,
+    'Preserve meaning, tone, and line breaks. Do not add explanations or notes.',
+    `Source text: ${JSON.stringify(text)}`,
+    'Return one JSON object with exactly this structure:',
+    '{ "translation": "the complete translation in the target language" }'
+  ].join('\n');
+  return [
+    { role: 'system', content: AI_SYSTEM_PROMPT },
+    { role: 'user', content: user }
+  ];
+}
+
+function extractAiMessageContent(data) {
+  const message = data && data.choices && data.choices[0] && data.choices[0].message;
+  if (!message) return '';
+  if (typeof message.content === 'string') return message.content;
+  if (Array.isArray(message.content)) {
+    return message.content
+      .map(part => typeof part === 'string' ? part : (part && typeof part.text === 'string' ? part.text : ''))
+      .join('');
+  }
+  return '';
+}
+
+function parseAiJsonContent(content) {
+  if (typeof content !== 'string') return null;
+  let raw = content.trim();
+  if (!raw) return null;
+  const fenceMatch = raw.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (fenceMatch) raw = fenceMatch[1].trim();
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch (e) {
+    const start = raw.indexOf('{');
+    const end = raw.lastIndexOf('}');
+    if (start === -1 || end <= start) return null;
+    try {
+      const parsed = JSON.parse(raw.slice(start, end + 1));
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch (e2) {
+      return null;
+    }
+  }
+}
+
+function normalizeAiMeaningGroups(groups, maxGroups, maxDefs, includeExample) {
+  if (!Array.isArray(groups)) return [];
+  const out = [];
+  for (const group of groups) {
+    if (!group || typeof group !== 'object') continue;
+    const partOfSpeech = typeof group.partOfSpeech === 'string' ? group.partOfSpeech.trim() : '';
+    if (!partOfSpeech) continue;
+    const definitions = [];
+    if (Array.isArray(group.definitions)) {
+      for (const item of group.definitions) {
+        if (typeof item === 'string') {
+          const def = item.trim();
+          if (def) definitions.push({ definition: def });
+        } else if (item && typeof item === 'object' && typeof item.definition === 'string') {
+          const def = item.definition.trim();
+          if (!def) continue;
+          const entry = { definition: def };
+          if (includeExample && typeof item.example === 'string' && item.example.trim()) {
+            entry.example = item.example.trim();
+          }
+          definitions.push(entry);
+        }
+        if (definitions.length >= maxDefs) break;
+      }
+    }
+    if (definitions.length > 0) {
+      out.push({ partOfSpeech, definitions });
+      if (out.length >= maxGroups) break;
+    }
+  }
+  return out;
+}
+
+function normalizeAiWordResult(parsed, detectedLang) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const translation = typeof parsed.translation === 'string' ? parsed.translation.trim() : '';
+  if (!translation) return null;
+
+  let phonetic = typeof parsed.phonetic === 'string' ? parsed.phonetic.trim() : '';
+  if (phonetic && detectedLang === 'en') {
+    const stripped = phonetic.replace(/^\/+|\/+$/g, '').trim();
+    phonetic = stripped ? `/${stripped}/` : '';
+  }
+
+  const examples = [];
+  if (Array.isArray(parsed.examples)) {
+    for (const ex of parsed.examples) {
+      if (typeof ex !== 'string') continue;
+      const clean = ex.trim();
+      if (clean && !examples.includes(clean)) examples.push(clean);
+      if (examples.length >= 3) break;
+    }
+  }
+
+  return {
+    translation,
+    phonetic,
+    meanings: normalizeAiMeaningGroups(parsed.meanings, 3, 5, false),
+    definitions: normalizeAiMeaningGroups(parsed.definitions, 2, 3, true),
+    examples
+  };
+}
+
+function normalizeAiSentenceResult(parsed) {
+  if (!parsed || typeof parsed !== 'object') return null;
+  const translation = typeof parsed.translation === 'string' ? parsed.translation.trim() : '';
+  return translation ? { translation } : null;
+}
+
+async function fetchAiTranslation(text, type, fromLang, toLang, detectedLang, settings) {
+  if (!settings || settings.aiEnabled === false) return null;
+
+  const chatUrl = buildAiChatUrl(settings.aiBaseUrl);
+  const model = typeof settings.aiModel === 'string' ? settings.aiModel.trim() : '';
+  if (!chatUrl || !model) return null;
+
+  const apiKey = typeof settings.aiApiKey === 'string' ? settings.aiApiKey.trim() : '';
+  const headers = { 'Content-Type': 'application/json' };
+  if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+  try {
+    const response = await fetch(chatUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model,
+        messages: buildAiMessages(text, type, fromLang, toLang),
+        temperature: 0.2,
+        max_tokens: 2048,
+        reasoning_effort: 'none',
+        stream: false
+      }),
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) throw new Error(`AI translation HTTP ${response.status}`);
+    const data = await response.json();
+    const parsed = parseAiJsonContent(extractAiMessageContent(data));
+    const normalized = type === 'word'
+      ? normalizeAiWordResult(parsed, detectedLang)
+      : normalizeAiSentenceResult(parsed);
+    if (!normalized) throw new Error('AI translation returned an invalid response');
+    return { ...normalized, model };
+  } catch (e) {
+    console.warn('[Sakura] AI translation error:', e.message);
+    return null;
+  }
+}
+
 // ─── Word Translation (Dictionary-level) ───
-async function translateWord(word, detectedLang, sourceLang, targetLang) {
+async function translateWord(word, detectedLang, sourceLang, targetLang, settings) {
   const direction = resolveTranslationDirection(detectedLang, sourceLang, targetLang);
 
   const result = {
@@ -252,6 +489,18 @@ async function translateWord(word, detectedLang, sourceLang, targetLang) {
     lang: detectedLang,
     engine: 'google'
   };
+
+  const aiResult = await fetchAiTranslation(word, 'word', direction.from, direction.to, detectedLang, settings);
+  if (aiResult) {
+    result.translation = aiResult.translation;
+    result.phonetic = aiResult.phonetic || '';
+    result.meanings = aiResult.meanings || [];
+    result.definitions = aiResult.definitions || [];
+    result.examples = aiResult.examples || [];
+    result.engine = 'ai';
+    result.model = aiResult.model;
+    return result;
+  }
 
   const googleResult = await fetchGoogleExtended(word, direction.from, direction.to);
   if (googleResult) {
@@ -282,8 +531,21 @@ async function translateWord(word, detectedLang, sourceLang, targetLang) {
 }
 
 // ─── Sentence Translation ───
-async function translateSentence(text, detectedLang, sourceLang, targetLang) {
+async function translateSentence(text, detectedLang, sourceLang, targetLang, settings) {
   const direction = resolveTranslationDirection(detectedLang, sourceLang, targetLang);
+
+  const aiResult = await fetchAiTranslation(text, 'sentence', direction.from, direction.to, detectedLang, settings);
+  if (aiResult) {
+    return {
+      type: 'sentence',
+      original: text,
+      translation: aiResult.translation,
+      lang: detectedLang,
+      engine: 'ai',
+      model: aiResult.model
+    };
+  }
+
   const googleResult = await fetchGoogleExtended(text, direction.from, direction.to, ['t']);
 
   let translation = googleResult && googleResult.translation;

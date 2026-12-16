@@ -8,6 +8,7 @@
 const { test, expect } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 
 // ─── Extract pure functions from background.js ───
 
@@ -160,6 +161,206 @@ test.describe('external translation dependencies', () => {
     expect(sentenceBlock).not.toContain("'rm'");
     expect(sentenceBlock).not.toContain("'md'");
     expect(sentenceBlock).not.toContain("'ex'");
+  });
+});
+
+// ─── AI translation pipeline (background.js executed in a VM sandbox) ───
+
+function jsonResponse(payload, status = 200) {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => payload
+  };
+}
+
+function loadBackground({ fetchImpl, syncSettings = {}, localSettings = {}, localAiConfig = null } = {}) {
+  const code = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
+  const sandbox = {
+    console: { warn() {}, log() {}, error() {} },
+    URL,
+    AbortSignal,
+    setTimeout,
+    clearTimeout,
+    fetch: fetchImpl || (async () => { throw new Error('unexpected fetch'); }),
+    importScripts: () => {},
+    chrome: {
+      runtime: {
+        getURL: (p) => `chrome-extension://test/${p}`,
+        onMessage: { addListener: () => {} }
+      },
+      webNavigation: { onBeforeNavigate: { addListener: () => {} } },
+      tabs: { update: () => {} },
+      storage: {
+        sync: { get: (defaults, cb) => cb({ ...defaults, ...syncSettings }) },
+        local: { get: (defaults, cb) => cb({ ...defaults, ...localSettings }) }
+      }
+    }
+  };
+  vm.createContext(sandbox);
+  if (localAiConfig) {
+    sandbox.self = sandbox;
+    sandbox.importScripts = () => { sandbox.SAKURA_AI_CONFIG = localAiConfig; };
+  }
+  vm.runInContext(code, sandbox, { filename: 'background.js' });
+  return sandbox;
+}
+
+function translateIn(context, request) {
+  return vm.runInContext(`handleTranslation(${JSON.stringify(request)})`, context);
+}
+
+test.describe('AI translation pipeline', () => {
+  const AI_SETTINGS = { aiBaseUrl: 'https://ai.example.test', aiModel: 'test-model' };
+
+  test('builds chat completions URL from base URL', () => {
+    const ctx = loadBackground();
+    expect(ctx.buildAiChatUrl('https://ai.example.test')).toBe('https://ai.example.test/v1/chat/completions');
+    expect(ctx.buildAiChatUrl('https://ai.example.test/v1')).toBe('https://ai.example.test/v1/chat/completions');
+    expect(ctx.buildAiChatUrl('https://example.com/v1/chat/completions')).toBe('https://example.com/v1/chat/completions');
+    expect(ctx.buildAiChatUrl('')).toBe('');
+  });
+
+  test('sentence translation prefers configured AI endpoint and skips Google/MyMemory', async () => {
+    const calls = [];
+    const ctx = loadBackground({
+      syncSettings: AI_SETTINGS,
+      localSettings: { aiApiKey: 'test-key' },
+      fetchImpl: async (url, options) => {
+        calls.push({ url: String(url), options });
+        return jsonResponse({
+          choices: [{ message: { content: '{"translation":"你好，世界"}' } }]
+        });
+      }
+    });
+
+    const result = await translateIn(ctx, { text: 'Hello world', type: 'sentence', lang: 'en' });
+
+    expect(result.engine).toBe('ai');
+    expect(result.translation).toBe('你好，世界');
+    expect(result.model).toBe('test-model');
+    expect(calls.length).toBe(1);
+    expect(calls[0].url).toBe('https://ai.example.test/v1/chat/completions');
+    expect(calls[0].options.headers.Authorization).toBe('Bearer test-key');
+    const body = JSON.parse(calls[0].options.body);
+    expect(body.model).toBe('test-model');
+    expect(body.reasoning_effort).toBe('none');
+    expect(body.messages[1].content).toContain('Hello world');
+  });
+
+  test('word translation uses AI dictionary result and normalizes fields', async () => {
+    const content = '```json\n' + JSON.stringify({
+      translation: '你好',
+      phonetic: 'həˈloʊ',
+      meanings: [
+        { partOfSpeech: 'interjection', definitions: [{ definition: '你好' }, { definition: '喂' }] }
+      ],
+      definitions: [
+        { partOfSpeech: 'interjection', definitions: [{ definition: 'used as a greeting', example: 'Hello there!' }] }
+      ],
+      examples: ['Hello, nice to meet you.']
+    }) + '\n```';
+    const ctx = loadBackground({
+      syncSettings: AI_SETTINGS,
+      fetchImpl: async () => jsonResponse({ choices: [{ message: { content } }] })
+    });
+
+    const result = await translateIn(ctx, { text: 'hello', type: 'word', lang: 'en' });
+
+    expect(result.engine).toBe('ai');
+    expect(result.translation).toBe('你好');
+    expect(result.phonetic).toBe('/həˈloʊ/');
+    expect(result.meanings[0].partOfSpeech).toBe('interjection');
+    expect(result.meanings[0].definitions.map(d => d.definition)).toEqual(['你好', '喂']);
+    expect(result.definitions[0].definitions[0]).toEqual({
+      definition: 'used as a greeting',
+      example: 'Hello there!'
+    });
+    expect(result.examples).toEqual(['Hello, nice to meet you.']);
+  });
+
+  test('falls back to Google when AI request fails', async () => {
+    const urls = [];
+    const ctx = loadBackground({
+      syncSettings: AI_SETTINGS,
+      fetchImpl: async (url) => {
+        const u = String(url);
+        urls.push(u);
+        if (u.includes('ai.example.test')) return jsonResponse({ error: 'boom' }, 500);
+        if (u.includes('translate.googleapis.com')) {
+          return jsonResponse([[['你好', 'hello', null, null, 3]], null, 'en']);
+        }
+        throw new Error(`unexpected ${u}`);
+      }
+    });
+
+    const result = await translateIn(ctx, { text: 'Hello world', type: 'sentence', lang: 'en' });
+
+    expect(result.engine).toBe('google');
+    expect(result.translation).toBe('你好');
+    expect(urls[0]).toContain('ai.example.test');
+    expect(urls[1]).toContain('translate.googleapis.com');
+  });
+
+  test('skips AI when aiEnabled is false', async () => {
+    const urls = [];
+    const ctx = loadBackground({
+      syncSettings: { ...AI_SETTINGS, aiEnabled: false },
+      fetchImpl: async (url) => {
+        const u = String(url);
+        urls.push(u);
+        if (u.includes('translate.googleapis.com')) {
+          return jsonResponse([[['你好', 'hello', null, null, 3]], null, 'en']);
+        }
+        throw new Error(`unexpected ${u}`);
+      }
+    });
+
+    const result = await translateIn(ctx, { text: 'Hello world', type: 'sentence', lang: 'en' });
+
+    expect(result.engine).toBe('google');
+    expect(urls.every(u => !u.includes('ai.example.test'))).toBe(true);
+  });
+
+  test('skips AI when endpoint or model is not configured', async () => {
+    const urls = [];
+    const ctx = loadBackground({
+      fetchImpl: async (url) => {
+        const u = String(url);
+        urls.push(u);
+        if (u.includes('translate.googleapis.com')) {
+          return jsonResponse([[['你好', 'hello', null, null, 3]], null, 'en']);
+        }
+        throw new Error(`unexpected ${u}`);
+      }
+    });
+
+    const result = await translateIn(ctx, { text: 'Hello world', type: 'sentence', lang: 'en' });
+
+    expect(result.engine).toBe('google');
+    expect(urls.length).toBe(1);
+  });
+
+  test('uses API key, endpoint and model from local ai-config when storage is empty', async () => {
+    let captured = null;
+    const ctx = loadBackground({
+      localAiConfig: {
+        apiKey: 'local-config-key',
+        baseUrl: 'https://local.example.test',
+        model: 'local-model'
+      },
+      fetchImpl: async (url, options) => {
+        captured = { url: String(url), options };
+        return jsonResponse({ choices: [{ message: { content: '{"translation":"ok"}' } }] });
+      }
+    });
+
+    const result = await translateIn(ctx, { text: 'hello', type: 'sentence', lang: 'en' });
+
+    expect(result.engine).toBe('ai');
+    expect(result.model).toBe('local-model');
+    expect(captured.url).toBe('https://local.example.test/v1/chat/completions');
+    expect(captured.options.headers.Authorization).toBe('Bearer local-config-key');
   });
 });
 

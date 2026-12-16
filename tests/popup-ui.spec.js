@@ -39,6 +39,56 @@ test.describe('Popup — Settings Panel', () => {
   });
 });
 
+test.describe('Popup — AI Settings', () => {
+  test('defaults to AI translation preferred with empty endpoint fields', async ({ popup }) => {
+    await popup.locator('#settingsBtn').click();
+    await expect(popup.locator('#aiEnabled')).toBeChecked();
+    await expect(popup.locator('#aiModel')).toHaveValue('');
+    await expect(popup.locator('#aiBaseUrl')).toHaveValue('');
+  });
+
+  test('AI toggle and model persist after reopening popup', async ({ context, extensionId }) => {
+    const p1 = await context.newPage();
+    await p1.goto(`chrome-extension://${extensionId}/popup/popup.html`);
+    await p1.waitForLoadState('domcontentloaded');
+    await p1.locator('#settingsBtn').click();
+    await p1.locator('#aiEnabled + .toggle-slider').click();
+    await expect(p1.locator('#aiEnabled')).not.toBeChecked();
+    await p1.locator('#aiModel').fill('test-model-1');
+    await p1.locator('#aiModel').press('Tab');
+    await p1.waitForTimeout(300);
+    await p1.close();
+
+    const p2 = await context.newPage();
+    await p2.goto(`chrome-extension://${extensionId}/popup/popup.html`);
+    await p2.waitForLoadState('domcontentloaded');
+    await p2.waitForTimeout(300);
+    await p2.locator('#settingsBtn').click();
+    await expect(p2.locator('#aiEnabled')).not.toBeChecked();
+    await expect(p2.locator('#aiModel')).toHaveValue('test-model-1');
+    await p2.close();
+  });
+
+  test('AI API key persists in local storage after reopening popup', async ({ context, extensionId }) => {
+    const p1 = await context.newPage();
+    await p1.goto(`chrome-extension://${extensionId}/popup/popup.html`);
+    await p1.waitForLoadState('domcontentloaded');
+    await p1.locator('#settingsBtn').click();
+    await p1.locator('#aiApiKey').fill('sk-test-persist');
+    await p1.locator('#aiApiKey').press('Tab');
+    await p1.waitForTimeout(300);
+    await p1.close();
+
+    const p2 = await context.newPage();
+    await p2.goto(`chrome-extension://${extensionId}/popup/popup.html`);
+    await p2.waitForLoadState('domcontentloaded');
+    await p2.waitForTimeout(300);
+    await p2.locator('#settingsBtn').click();
+    await expect(p2.locator('#aiApiKey')).toHaveValue('sk-test-persist');
+    await p2.close();
+  });
+});
+
 test.describe('Popup — Mode Tabs', () => {
   test('hover mode is active by default, can switch to manual', async ({ popup }) => {
     await popup.locator('#settingsBtn').click();

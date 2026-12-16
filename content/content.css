@@ -336,6 +336,12 @@
   border: 1px solid rgba(59, 130, 246, 0.16);
 }
 
+.sakura-engine-ai {
+  color: #0f766e;
+  background: rgba(15, 118, 110, 0.1);
+  border: 1px solid rgba(15, 118, 110, 0.16);
+}
+
 @keyframes sakura-fade-in {
   from { opacity: 0; transform: translateY(5px) scale(0.99); }
   to { opacity: 1; transform: translateY(0) scale(1); }
@@ -409,6 +415,12 @@
     color: var(--od-accent-strong) !important;
     background: var(--od-accent-soft) !important;
     border-color: rgba(212, 175, 55, 0.2) !important;
+  }
+
+  .sakura-engine-ai {
+    color: #5eead4 !important;
+    background: rgba(94, 234, 212, 0.12) !important;
+    border-color: rgba(94, 234, 212, 0.2) !important;
   }
 
   .sakura-meaning-example,

@@ -15,7 +15,7 @@ A clean, minimal translation Chrome extension. Hover or select text on any webpa
 - 🌍 **30+ Languages** — English, Chinese (Simplified/Traditional), Japanese, Korean, French, German, Spanish, and many more
 - 🌙 **Dark Mode** — Automatically matches your system theme
 - 🔧 **Configurable Hotkeys** — Customize modifier keys (Ctrl/Alt/Shift) for word and sentence selection
-- 🆓 **Zero Config** — Works out of the box with free APIs, no API keys needed
+- 🤖 **AI-First Translation** — Uses a locally configured OpenAI-compatible endpoint (popup settings or gitignored `ai-config.local.js`), falling back to Google Translate / MyMemory when AI is unavailable
 
 ## Design System
 

@@ -15,4 +15,7 @@ Desktop.ini
 
 # Logs
 *.log
-npm-debug.log*
+npm-debug.log
+
+# Local AI credentials (optional, never commit)
+ai-config.local.js

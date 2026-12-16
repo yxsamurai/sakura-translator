@@ -18,7 +18,7 @@
 - **Dark Mode** — Automatically respects your system theme
 - **Configurable Hotkeys** — Customize which modifier key (Ctrl / Alt / Shift) triggers word selection vs sentence selection, with automatic conflict prevention
 - **Popup Translator** — Click the extension icon for a manual translation input box
-- **Zero Config** — Works out of the box with free APIs, no API keys needed
+- **AI-First Translation** — Uses a locally configured OpenAI-compatible endpoint (popup settings or gitignored `ai-config.local.js`) and falls back to Google Translate / MyMemory when AI is unavailable
 
 ## 📦 Installation
 
@@ -61,6 +61,7 @@
 ### Settings
 
 Click the ⚙️ gear icon in the popup to configure:
+- **AI Translation** — Toggle AI-first translation and configure the model, base URL, and API key (empty fields fall back to `ai-config.local.js`)
 - **Source / Target Language** — Choose from 30+ languages with a swap button
 - **Selection Mode** — Switch between Hover Mode and Manual Mode
 - **Hotkeys** — Customize modifier keys for word/sentence selection (keys are auto-prevented from conflicting)
@@ -71,7 +72,11 @@ All settings auto-save immediately.
 
 | API | Purpose | Cost |
 |-----|---------|------|
-| [Google Translate](https://translate.googleapis.com/) | Multi-language translation with extended dictionary data | Free |
+| AI (locally configured OpenAI-compatible endpoint) | Primary AI translation and dictionary data | Depends on provider |
+| [Google Translate](https://translate.googleapis.com/) | Fallback translation with extended dictionary data | Free |
+| [MyMemory](https://mymemory.translated.net/) | Final fallback translation | Free |
+
+The API key can be entered in the popup settings (stored locally in `chrome.storage.local` and not synced) or placed in `ai-config.local.js` (copy `ai-config.example.js`; gitignored).
 
 ## Design System
 

@@ -30,6 +30,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // PDF viewer toggle
   const pdfViewerEnabled = document.getElementById('pdfViewerEnabled');
 
+  // AI translation settings
+  const aiEnabled = document.getElementById('aiEnabled');
+  const aiBaseUrl = document.getElementById('aiBaseUrl');
+  const aiModel = document.getElementById('aiModel');
+  const aiApiKey = document.getElementById('aiApiKey');
+
   // Hint elements
   const hintText = document.getElementById('hintText');
 
@@ -84,7 +90,10 @@ document.addEventListener('DOMContentLoaded', () => {
     manualKey: 'ctrl',
     sourceLang: 'auto',
     targetLang: 'zh-CN',
-    pdfViewerEnabled: true
+    pdfViewerEnabled: true,
+    aiEnabled: true,
+    aiBaseUrl: '',
+    aiModel: ''
   };
 
   // ─── Auto-save debounce timer ───
@@ -185,6 +194,39 @@ document.addEventListener('DOMContentLoaded', () => {
     saveNow();
   });
 
+  // ─── AI translation settings ───
+  let aiApiKeySaveTimer = null;
+
+  function saveAiApiKey() {
+    if (aiApiKeySaveTimer) {
+      clearTimeout(aiApiKeySaveTimer);
+      aiApiKeySaveTimer = null;
+    }
+    if (aiApiKey) {
+      chrome.storage.local.set({ aiApiKey: aiApiKey.value.trim() });
+    }
+  }
+
+  if (aiEnabled) {
+    aiEnabled.addEventListener('change', () => saveNow());
+  }
+
+  if (aiModel) {
+    aiModel.addEventListener('change', () => saveNow());
+  }
+
+  if (aiBaseUrl) {
+    aiBaseUrl.addEventListener('change', () => saveNow());
+  }
+
+  if (aiApiKey) {
+    aiApiKey.addEventListener('input', () => {
+      if (aiApiKeySaveTimer) clearTimeout(aiApiKeySaveTimer);
+      aiApiKeySaveTimer = setTimeout(saveAiApiKey, 400);
+    });
+    aiApiKey.addEventListener('change', saveAiApiKey);
+  }
+
   // ─── Swap languages button ───
   swapLangsBtn.addEventListener('click', () => {
     const src = sourceLangSelect.value;
@@ -210,7 +252,10 @@ document.addEventListener('DOMContentLoaded', () => {
       manualKey: manualKeySelect.value,
       sourceLang: sourceLangSelect.value,
       targetLang: targetLangSelect.value,
-      pdfViewerEnabled: pdfViewerEnabled.checked
+      pdfViewerEnabled: pdfViewerEnabled.checked,
+      aiEnabled: aiEnabled ? aiEnabled.checked : true,
+      aiBaseUrl: aiBaseUrl ? aiBaseUrl.value.trim() : DEFAULTS.aiBaseUrl,
+      aiModel: aiModel ? aiModel.value.trim() : DEFAULTS.aiModel
     };
   }
 
@@ -268,6 +313,11 @@ document.addEventListener('DOMContentLoaded', () => {
       // Set PDF viewer toggle
       if (pdfViewerEnabled) pdfViewerEnabled.checked = items.pdfViewerEnabled !== false;
 
+      // Set AI settings
+      if (aiEnabled) aiEnabled.checked = items.aiEnabled !== false;
+      if (aiBaseUrl) aiBaseUrl.value = items.aiBaseUrl || DEFAULTS.aiBaseUrl;
+      if (aiModel) aiModel.value = items.aiModel || DEFAULTS.aiModel;
+
       // Update hint text
       updateHintText();
     });
@@ -277,6 +327,13 @@ document.addEventListener('DOMContentLoaded', () => {
       if (state.settingsPanelOpen) {
         settingsPanel.classList.remove('hidden');
         settingsBtn.classList.add('active');
+      }
+    });
+
+    // Load AI API key from local storage (not synced across devices)
+    chrome.storage.local.get({ aiApiKey: '' }, (local) => {
+      if (aiApiKey && typeof local.aiApiKey === 'string') {
+        aiApiKey.value = local.aiApiKey;
       }
     });
   }
@@ -474,8 +531,9 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderResult(result) {
     let html = '';
 
-    const engine = result.engine === 'mymemory' ? 'mymemory' : 'google';
-    const engineBadge = `<div class="result-engine"><span class="engine-badge engine-${engine}">via ${engine === 'mymemory' ? 'MyMemory' : 'Google'}</span></div>`;
+    const engineLabels = { ai: 'AI', mymemory: 'MyMemory', google: 'Google' };
+    const engine = engineLabels[result.engine] ? result.engine : 'google';
+    const engineBadge = `<div class="result-engine"><span class="engine-badge engine-${engine}">via ${engineLabels[engine]}</span></div>`;
 
     if (result.type === 'word') {
       html += '<div class="result-word">';
